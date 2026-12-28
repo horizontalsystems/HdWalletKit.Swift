@@ -87,6 +87,40 @@ public enum Mnemonic {
         return seed
     }
 
+    /// Derives the BIP39 seed from the UTF-8 bytes of the mnemonic (words joined by single spaces) without creating
+    /// `String` or `Data` copies of the secret.
+    ///
+    /// Only ASCII input is supported, because it needs no NFKD normalization. Returns `nil` if the mnemonic, the
+    /// passphrase or the prefix contains non-ASCII bytes: use `seed(mnemonic:prefix:passphrase:iterations:)` then.
+    public static func seed(mnemonicUtf8: SecureBytes, passphraseUtf8: SecureBytes = SecureBytes(count: 0), prefix: String = "mnemonic", iterations: Int = 2048) -> SecureBytes? {
+        let prefix = Array(prefix.utf8)
+
+        guard isAscii(mnemonicUtf8), isAscii(passphraseUtf8), prefix.allSatisfy({ $0 < 0x80 }) else {
+            return nil
+        }
+
+        let salt = SecureBytes(count: prefix.count + passphraseUtf8.count)
+        salt.withUnsafeMutableBytes { saltBytes in
+            saltBytes.copyBytes(from: prefix)
+            passphraseUtf8.withUnsafeBytes { passphraseBytes in
+                UnsafeMutableRawBufferPointer(rebasing: saltBytes[prefix.count...]).copyMemory(from: passphraseBytes)
+            }
+        }
+
+        return Crypto.deriveKey(password: mnemonicUtf8, salt: salt, iterations: iterations, keyLength: 64)
+    }
+
+    /// Buffer-based counterpart of `seedNonStandard(mnemonic:passphrase:)`. The non-standard seed differs from the
+    /// standard one only for non-ASCII mnemonics, so for the ASCII input supported here the result is the same as
+    /// `seed(mnemonicUtf8:passphraseUtf8:)`. Returns `nil` for non-ASCII input.
+    public static func seedNonStandard(mnemonicUtf8: SecureBytes, passphraseUtf8: SecureBytes = SecureBytes(count: 0)) -> SecureBytes? {
+        seed(mnemonicUtf8: mnemonicUtf8, passphraseUtf8: passphraseUtf8)
+    }
+
+    private static func isAscii(_ bytes: SecureBytes) -> Bool {
+        bytes.withUnsafeBytes { $0.allSatisfy { $0 < 0x80 } }
+    }
+
     private static func seedBits(words: [String], list: [String]) throws -> String {
         var seedBits = ""
         try words.enumerated().forEach { index, word in

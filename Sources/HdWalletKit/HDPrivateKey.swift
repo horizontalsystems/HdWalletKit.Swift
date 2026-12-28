@@ -119,6 +119,76 @@ public extension HDPrivateKey {
     }
 }
 
+public extension HDPrivateKey {
+    /// Derives the raw 32-byte private key at `path` from the seed, keeping the seed, the intermediate keys and the
+    /// chain codes in wipeable buffers. Accepts the same path syntax as `HDKeychain.derivedKey(path:)` and gives the
+    /// same key as `HDKeychain(seed:xPrivKey:curve:).derivedKey(path:).raw`.
+    static func derivedKey(seed: SecureBytes, path: String, curve: DerivationCurve = .secp256k1) throws -> SecureBytes {
+        let salt = curve.bip32SeedSalt.withUnsafeBytes { SecureBytes(copying: $0) }
+        let master = Crypto.hmacSha512(seed, key: salt)
+
+        var privateKey = master.copy(0 ..< 32)
+        var chainCode = master.copy(32 ..< 64)
+
+        var path = path
+        if path == "m" || path == "/" || path == "" {
+            return privateKey
+        }
+        if path.contains("m/") {
+            path = String(path.dropFirst(2))
+        }
+
+        let edge: UInt32 = 0x8000_0000
+
+        for chunk in path.split(separator: "/") {
+            var hardened = false
+            var indexText = chunk
+            if chunk.contains("'") {
+                hardened = true
+                indexText = indexText.dropLast()
+            }
+            guard let index = UInt32(indexText) else {
+                throw DerivationError.invalidPath
+            }
+            guard (edge & index) == 0 else {
+                throw DerivationError.invalidChildIndex
+            }
+            guard curve.supportNonHardened || hardened else {
+                throw DerivationError.cantDeriveNonHardened
+            }
+
+            let data = SecureBytes(count: 37)
+            let publicKey = hardened ? nil : try Crypto.publicKey(privateKey: privateKey, compressed: true)
+
+            data.withUnsafeMutableBytes { dataBytes in
+                if let publicKey {
+                    dataBytes.copyBytes(from: publicKey)
+                } else {
+                    privateKey.withUnsafeBytes { UnsafeMutableRawBufferPointer(rebasing: dataBytes[1 ..< 33]).copyMemory(from: $0) }
+                }
+
+                let derivingIndex = hardened ? (edge | index) : index
+                for i in 0 ..< 4 {
+                    dataBytes[33 + i] = UInt8(truncatingIfNeeded: derivingIndex >> (8 * UInt32(3 - i)))
+                }
+            }
+
+            let digest = Crypto.hmacSha512(data, key: chainCode)
+
+            privateKey = try curve.applyParameters(parentPrivateKey: privateKey, childKey: digest.copy(0 ..< 32))
+            chainCode = digest.copy(32 ..< 64)
+        }
+
+        return privateKey
+    }
+}
+
+private extension SecureBytes {
+    func copy(_ range: Range<Int>) -> SecureBytes {
+        withUnsafeBytes { SecureBytes(copying: UnsafeRawBufferPointer(rebasing: $0[range])) }
+    }
+}
+
 public enum DerivationError: Error {
     case derivationFailed
     case cantDeriveNonHardened
